@@ -9,10 +9,20 @@ import { HTTPError } from './httpErrors';
 interface Dictionary<T> {
     [key: string]: T;
 }
-let noPOSTServers: Dictionary<boolean> = {};
-let POSTSupportiveServers: Dictionary<boolean> = {};
 
-class PlantumlServer implements IRender {
+type Request = typeof httpWrapper;
+type ReadServer = (diagram: Diagram) => string;
+
+export class PlantumlServer implements IRender {
+    private noPOSTEndpoints: Dictionary<boolean> = {};
+    private postSupportiveEndpoints: Dictionary<boolean> = {};
+
+    constructor(
+        private request: Request = httpWrapper,
+        private readServer: ReadServer = diagram => config.server(diagram.parentUri)
+    ) {
+    }
+
     /**
      * Indicates the exporter should limt concurrency or not.
      * @returns boolean
@@ -40,7 +50,7 @@ class PlantumlServer implements IRender {
      * @returns ExportTask.
      */
     render(diagram: Diagram, format: string, savePath: string): RenderTask {
-        let server = config.server(diagram.parentUri);
+        let server = this.readServer(diagram);
         if (!server) {
             return <RenderTask>{
                 processes: [],
@@ -50,22 +60,23 @@ class PlantumlServer implements IRender {
         let allPms = [...Array(diagram.pageCount).keys()].map(
             (index) => {
                 let savePath2 = savePath ? addFileIndex(savePath, index, diagram.pageCount) : "";
-                if (noPOSTServers[server]) {
-                    // Servers like the official one doesn't support POST
-                    return httpWrapper("GET", server, diagram, format, index, savePath2);
+                let endpoint = `${server}\0${format}`;
+                if (this.noPOSTEndpoints[endpoint]) {
+                    // Some official PlantUML Server endpoints do not support POST.
+                    return this.request("GET", server, diagram, format, index, savePath2);
                 } else {
-                    return httpWrapper("POST", server, diagram, format, index, savePath2)
+                    return this.request("POST", server, diagram, format, index, savePath2)
                         .then(buf => {
-                            POSTSupportiveServers[server] = true
+                            this.postSupportiveEndpoints[endpoint] = true
                             return buf
                         })
                         .catch(
                             err => {
-                                if (err instanceof HTTPError && err.isResponeError && !POSTSupportiveServers[server]) {
+                                if (err instanceof HTTPError && err.isResponeError && !this.postSupportiveEndpoints[endpoint]) {
                                     // do not retry POST again, if the server gave unexpected respone
-                                    noPOSTServers[server] = true
+                                    this.noPOSTEndpoints[endpoint] = true
                                     // fallback to GET
-                                    return httpWrapper("GET", server, diagram, format, index, savePath2)
+                                    return this.request("GET", server, diagram, format, index, savePath2)
                                 }
                                 return Promise.reject(err)
                             }
